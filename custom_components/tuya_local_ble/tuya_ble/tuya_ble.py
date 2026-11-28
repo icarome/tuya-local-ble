@@ -210,6 +210,28 @@ class TuyaBLEDataPoints:
 
 global_connect_lock = asyncio.Lock()
 
+# Battery locks that sleep most of the time and only advertise briefly when
+# woken. Connecting to them on a blind retry loop almost never lines up with
+# the short window in which they accept a connection, so for these products
+# each connect attempt waits for a fresh advertisement first.
+ADVERTISEMENT_GATED_PRODUCTS = ("j3n6jw2y", "qymgyczo", "2ufqcqqi")
+# Gated locks that do not hang up an idle link themselves. They accept a
+# single BLE connection, so holding it locks out the phone app: release
+# it shortly after each status read or command.
+RELEASE_IDLE_LINK_PRODUCTS = ("qymgyczo",)
+RELEASE_IDLE_LINK_SECONDS = 15
+# An advertisement younger than this is treated as "device awake right now".
+ADVERTISEMENT_FRESH_SECONDS = 5.0
+# How long one connect attempt waits for the device to advertise.
+ADVERTISEMENT_WAIT_SECONDS = 120.0
+# The lock drops an idle BLE link after ~3 min. A link that has been silent
+# longer than this is treated as possibly dead (e.g. a proxy lost it without
+# telling Home Assistant) and is replaced before sending a command.
+ON_DEMAND_STALE_SECONDS = 120.0
+# How long to wait for the lock to answer a datapoint write before assuming
+# the link is dead and retrying once on a fresh connection.
+ON_DEMAND_REPLY_SECONDS = 6.0
+
 
 class TuyaBLEDevice:
     def __init__(
@@ -255,6 +277,11 @@ class TuyaBLEDevice:
         self._local_key: bytes | None = None
         self._login_key: bytes | None = None
         self._session_key: bytes | None = None
+        # MD5 input for the login/session keys: local_key[:6] normally,
+        # local_key + sec_key for Tuya "new-security" devices.
+        self._key_material: bytes | None = None
+        self._login_flag: int = 4
+        self._session_flag: int = 5
 
         self._is_paired = False
 
@@ -267,18 +294,89 @@ class TuyaBLEDevice:
 
         self._datapoints = TuyaBLEDataPoints(self)
 
+        # Monotonic time of the last advertisement seen, and an event set on
+        # every new one (used to time connects to sleepy devices).
+        self._last_advertisement_time = 0.0
+        self._advertisement_event = asyncio.Event()
+        # Monotonic time of the last packet / datapoint report received.
+        self._last_rx_time = 0.0
+        self._last_dp_time = 0.0
+        # Optional: returns the monotonic time Home Assistant last heard this
+        # device. HA skips advertisement callbacks when only the RSSI changed,
+        # so the callback alone can miss a repeated (identical) advertisement.
+        self._last_seen_provider: Callable[[], float | None] | None = None
+
+    def set_last_seen_provider(
+        self, provider: Callable[[], float | None] | None
+    ) -> None:
+        """Set a callable returning when the device was last heard."""
+        self._last_seen_provider = provider
+
+    def _seconds_since_advertisement(self) -> float:
+        last = self._last_advertisement_time
+        if self._last_seen_provider is not None:
+            try:
+                seen = self._last_seen_provider()
+            except Exception:  # pragma: no cover - defensive
+                seen = None
+            if seen is not None and seen > last:
+                last = seen
+        return time.monotonic() - last
+
     def set_ble_device_and_advertisement_data(
         self, ble_device: BLEDevice, advertisement_data: AdvertisementData
     ) -> None:
         """Set the ble device."""
         self._ble_device = ble_device
         self._advertisement_data = advertisement_data
+        self._last_advertisement_time = time.monotonic()
+        self._advertisement_event.set()
+
+    @property
+    def releases_idle_link(self) -> bool:
+        """Return True if the link should be dropped soon after use."""
+        return self.product_id in RELEASE_IDLE_LINK_PRODUCTS
+
+    def release_idle_link_soon(self) -> None:
+        """Linger briefly for late reports, then free the connection."""
+        if self.releases_idle_link:
+            asyncio.create_task(
+                self.linger_connected(RELEASE_IDLE_LINK_SECONDS)
+            )
+
+    @property
+    def is_advertisement_gated(self) -> bool:
+        """Return true if connects must wait for a fresh advertisement."""
+        return self.product_id in ADVERTISEMENT_GATED_PRODUCTS
+
+    async def wait_for_advertisement(self, timeout: float) -> bool:
+        """Wait until the device has just advertised (i.e. is awake).
+
+        Returns immediately if an advertisement arrived within the last
+        ADVERTISEMENT_FRESH_SECONDS, otherwise waits up to `timeout` seconds
+        for the next one. Returns False on timeout.
+        """
+        deadline = time.monotonic() + timeout
+        while True:
+            if self._seconds_since_advertisement() <= ADVERTISEMENT_FRESH_SECONDS:
+                return True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            self._advertisement_event.clear()
+            try:
+                # Wake on a callback, or re-check HA's history twice a second.
+                await asyncio.wait_for(
+                    self._advertisement_event.wait(), min(0.5, remaining)
+                )
+            except asyncio.TimeoutError:
+                pass
 
     async def initialize(self) -> None:
         _LOGGER.debug("%s: Initializing", self.address)
         if await self._update_device_info():
             self._decode_advertisement_data()
-            
+
     def _build_pairing_request(self) -> bytes:
         result = bytearray()
 
@@ -312,7 +410,21 @@ class TuyaBLEDevice:
                 )
             if self._device_info:
                 self._local_key = self._device_info.local_key[:6].encode()
-                self._login_key = hashlib.md5(self._local_key).digest()
+                sec_key = self._device_info.sec_key
+                if sec_key:
+                    # Tuya "new-security" devices (security flags 0x0E/0x0F):
+                    # keys derive from the full local_key plus the per-device
+                    # sec_key, which only the Tuya mobile API returns.
+                    self._key_material = (
+                        self._device_info.local_key + sec_key
+                    ).encode()
+                    self._login_flag = 14
+                    self._session_flag = 15
+                else:
+                    self._key_material = self._local_key
+                    self._login_flag = 4
+                    self._session_flag = 5
+                self._login_key = hashlib.md5(self._key_material).digest()
 
         return self._device_info is not None
 
@@ -491,6 +603,8 @@ class TuyaBLEDevice:
 
     def _fire_callbacks(self, datapoints: list[TuyaBLEDataPoint]) -> None:
         """Fire the callbacks."""
+        if datapoints:
+            self._last_dp_time = time.monotonic()
         for callback in self._callbacks:
             callback(datapoints)
 
@@ -590,20 +704,49 @@ class TuyaBLEDevice:
                 self.rssi,
             )
             return
-        if self.keep_connected and not self._stopped:
-            _LOGGER.debug(
-                "%s: Device unexpectedly disconnected; scheduling reconnect; RSSI: %s",
-                self.address,
-                self.rssi,
-            )
-            if was_paired:
-                asyncio.create_task(self._reconnect())
-        else:
+        self._client = None
+        if was_paired and (self.is_advertisement_gated or not self.keep_connected):
+            # On-demand device: the lock hangs up idle links by design.
+            # Reconnecting would loop forever, drain its battery, hold a
+            # proxy slot and lock out the phone app. Connect on next use.
             _LOGGER.debug(
                 "%s: Device disconnected (idle / low power mode); RSSI: %s",
                 self.address,
                 self.rssi,
             )
+            return
+        if was_paired and not self._stopped:
+            _LOGGER.debug(
+                "%s: Device unexpectedly disconnected; scheduling reconnect; RSSI: %s",
+                self.address,
+                self.rssi,
+            )
+            asyncio.create_task(self._reconnect())
+
+    async def soft_disconnect(self) -> None:
+        """Drop the current link without disabling future connects
+        (unlike stop(), which sets _expected_disconnect for good)."""
+        client = self._client
+        self._client = None
+        self._is_paired = False
+        self._clean_input()
+        async with self._seq_num_lock:
+            self._current_seq_num = 1
+        if client is not None:
+            try:
+                await asyncio.wait_for(client.disconnect(), 10)
+            except Exception:  # noqa: BLE001 - link may already be dead
+                _LOGGER.debug("%s: soft disconnect error", self.address,
+                              exc_info=True)
+
+    async def _wait_for_dp_after(self, since: float, timeout: float) -> bool:
+        """Wait until the device reports any datapoint after `since`."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self._last_dp_time > since:
+                return True
+            await asyncio.sleep(0.1)
+        return self._last_dp_time > since
 
     def _disconnect(self) -> None:
         """Disconnect from device."""
@@ -661,6 +804,18 @@ class TuyaBLEDevice:
         self._cancel_idle_disconnect()
         self._clean_input()
         self._expected_disconnect = False
+        if (
+            self.is_advertisement_gated
+            and self._client is not None
+            and not self._connect_lock.locked()
+            and time.monotonic() - self._last_rx_time > ON_DEMAND_STALE_SECONDS
+        ):
+            _LOGGER.debug(
+                "%s: Link silent for %.0fs; replacing it before use",
+                self.address,
+                time.monotonic() - self._last_rx_time,
+            )
+            await self.soft_disconnect()
         if self._connect_lock.locked():
             _LOGGER.debug(
                 "%s: Connection already in progress,"
@@ -675,7 +830,9 @@ class TuyaBLEDevice:
             await asyncio.sleep(0.01)
             if self._client and self._client.is_connected and self._is_paired:
                 return
-            attempts_count = 100 if self.keep_connected else 5
+            # Each gated attempt can wait ADVERTISEMENT_WAIT_SECONDS, so a
+            # handful of attempts already covers several minutes.
+            attempts_count = 4 if self.is_advertisement_gated else (100 if self.keep_connected else 5)
             while attempts_count > 0:
                 attempts_count -= 1
                 if attempts_count == 0:
@@ -685,6 +842,24 @@ class TuyaBLEDevice:
                         self.rssi,
                     )
                     raise BleakNotFoundError()
+                if self.is_advertisement_gated:
+                    # Do not hold global_connect_lock while waiting, so other
+                    # devices can still connect in the meantime.
+                    _LOGGER.debug(
+                        "%s: Waiting up to %ss for the device to advertise",
+                        self.address,
+                        ADVERTISEMENT_WAIT_SECONDS,
+                    )
+                    if not await self.wait_for_advertisement(
+                        ADVERTISEMENT_WAIT_SECONDS
+                    ):
+                        _LOGGER.debug(
+                            "%s: No advertisement within %ss; device asleep"
+                            " or out of range",
+                            self.address,
+                            ADVERTISEMENT_WAIT_SECONDS,
+                        )
+                        continue
                 try:
                     async with global_connect_lock:
                         _LOGGER.debug(
@@ -711,7 +886,7 @@ class TuyaBLEDevice:
                         "%s: communication failed", self.address, exc_info=True
                     )
                     continue
-                except:
+                except Exception:
                     _LOGGER.debug("%s: unexpected error",
                                   self.address, exc_info=True)
                     continue
@@ -727,7 +902,7 @@ class TuyaBLEDevice:
                             self._notification_handler,
                             bluez={"use_start_notify": True},
                         )
-                    except:  # [BLEAK_EXCEPTIONS, BleakNotFoundError]:
+                    except Exception:  # [BLEAK_EXCEPTIONS, BleakNotFoundError]:
                         self._client = None
                         _LOGGER.error("%s: starting notifications failed",
                                       self.address, exc_info=True)
@@ -761,7 +936,7 @@ class TuyaBLEDevice:
                                 self.address,
                             )
                             continue
-                    except:  # [BLEAK_EXCEPTIONS, BleakNotFoundError]:
+                    except Exception:  # [BLEAK_EXCEPTIONS, BleakNotFoundError]:
                         self._client = None
                         _LOGGER.error("%s: Sending device info request failed",
                                       self.address, exc_info=True)
@@ -784,7 +959,7 @@ class TuyaBLEDevice:
                                 self.address,
                             )
                             continue
-                    except:  # [BLEAK_EXCEPTIONS, BleakNotFoundError]:
+                    except Exception:  # [BLEAK_EXCEPTIONS, BleakNotFoundError]:
                         self._client = None
                         _LOGGER.error("%s: Sending pairing request failed",
                                       self.address, exc_info=True)
@@ -889,10 +1064,10 @@ class TuyaBLEDevice:
         security_flag: bytes
         if code == TuyaBLECode.FUN_SENDER_DEVICE_INFO:
             key = self._login_key
-            security_flag = b"\x04"
+            security_flag = pack(">B", self._login_flag)
         else:
             key = self._session_key
-            security_flag = b"\x05"
+            security_flag = pack(">B", self._session_flag)
 
         raw = bytearray()
         raw += pack(">IIHH", seq_num, response_to, code.value, len(data))
@@ -923,10 +1098,11 @@ class TuyaBLEDevice:
                 packet += pack(">B", packet_protocol_version << 4)
 
             chunk_mtu = GATT_MTU
-            if code == TuyaBLECode.FUN_SENDER_DEVICE_INFO and (
-                self.product_id in ("hc7n0urm", "ikphogdj") or self._uses_fd50_channel
+            if code == TuyaBLECode.FUN_SENDER_DEVICE_INFO and self.product_id != "ikphogdj" and (
+                self.product_id in ("hc7n0urm") or self._uses_fd50_channel
             ):
                 # TuyaOS FD50 locks use MTU exchange and expect DEVICE_INFO in one write.
+                # Real HCI capture of the official app shows ikphogdj uses standard 20-byte MTU chunking (two writes)
                 chunk_mtu = 244
             data_part = encrypted[
                 pos:pos + chunk_mtu - len(packet)  # fmt: skip
@@ -948,7 +1124,7 @@ class TuyaBLEDevice:
         the peripheral's own idle-disconnect timer from firing.
 
         General-purpose utility, not product-specific. Currently only
-        called from ikphogdj (HL Knob-2) code paths.
+        called from ikphogdj (HL Knob-2) and j3n6jw2y code paths.
         """
         elapsed = 0
         while elapsed < seconds:
@@ -957,6 +1133,11 @@ class TuyaBLEDevice:
             elapsed += wait
             if self._expected_disconnect or self._client is None or not self._client.is_connected:
                 return
+        if self.is_advertisement_gated and not self._connect_lock.locked():
+            # Free the proxy slot and the lock's single connection (so the
+            # phone app works) instead of waiting for the lock to hang up.
+            _LOGGER.debug("%s: Done lingering; disconnecting", self.address)
+            await self.soft_disconnect()
 
     async def _get_seq_num(self) -> int:
         async with self._seq_num_lock:
@@ -1039,22 +1220,26 @@ class TuyaBLEDevice:
                 seq_num,
                 code.name,
             )
-        packets: list[bytes] = self._build_packets(
-            seq_num, code, data, response_to)
-        await self._int_send_packet_while_connected(packets)
-        if future:
-            try:
-                await asyncio.wait_for(future, RESPONSE_WAIT_TIMEOUT)
-            except (asyncio.TimeoutError, TuyaBLEDeviceError):
-                _LOGGER.error(
-                    "%s: timeout receiving response, RSSI: %s",
-                    self.address,
-                    self.rssi,
-                )
-                result = False
-            self._input_expected_responses.pop(seq_num, None)
-
-        return result
+        try:
+            packets: list[bytes] = self._build_packets(
+                seq_num, code, data, response_to)
+            await self._int_send_packet_while_connected(packets)
+            if future:
+                try:
+                    await asyncio.wait_for(future, RESPONSE_WAIT_TIMEOUT)
+                except (asyncio.TimeoutError, TuyaBLEDeviceError):
+                    _LOGGER.error(
+                        "%s: timeout receiving response, RSSI: %s",
+                        self.address,
+                        self.rssi,
+                    )
+                    result = False
+            return result
+        finally:
+            if future is not None:
+                self._input_expected_responses.pop(seq_num, None)
+                if not future.done():
+                    future.cancel()
 
     async def _int_send_packet_while_connected(
         self,
@@ -1129,13 +1314,12 @@ class TuyaBLEDevice:
         for packet in packets:
             if self._client:
                 try:
-                    # _LOGGER.debug("%s: Sending packet: %s", self.address, packet.hex())
                     await self._client.write_gatt_char(
                         self._characteristic_write,
                         packet,
                         False,
                     )
-                except:
+                except Exception:
                     _LOGGER.error(
                         "%s: Error during sending packet",
                         self.address,
@@ -1155,9 +1339,9 @@ class TuyaBLEDevice:
     def _get_key(self, security_flag: int) -> bytes:
         if security_flag == 1:
             return self._auth_key
-        if security_flag == 4:
+        if security_flag in (4, 14):
             return self._login_key
-        elif security_flag == 5:
+        elif security_flag in (5, 15):
             return self._session_key
         else:
             pass
@@ -1237,20 +1421,133 @@ class TuyaBLEDevice:
 
         self._fire_callbacks(datapoints)
 
+    @staticmethod
+    def _decode_fd50_v4_report(
+        data: bytes,
+    ) -> list[tuple[int, TuyaBLEDataPointType, bytes | bool | int | str]] | None:
+        """Strictly decode a device->host V4 report from a TuyaOS FD50 lock.
+
+        Layout, verified on live hc7n0urm frames (status snapshots,
+        connect-time reports, command echoes and lock-state pushes):
+
+            00000000 | seq:1 | flags:2 | { dp_id:1 dp_type:1 len:2 value:len }*
+
+        `seq` increments per frame; `flags` is 0000 for single reports and
+        0100 for the response to FUN_SENDER_DEVICE_STATUS. `dp_type` is the
+        standard Tuya datapoint type.
+
+        Returns None unless the whole frame is consumed exactly, so frames in
+        any other layout fall through to the heuristic parser unchanged.
+        """
+        if len(data) < 11 or data[:4] != b"\x00\x00\x00\x00":
+            return None
+
+        result: list[tuple[int, TuyaBLEDataPointType, bytes | bool | int | str]] = []
+        pos = 7
+        while pos < len(data):
+            if pos + 4 > len(data):
+                return None
+            dp_id = data[pos]
+            try:
+                dp_type = TuyaBLEDataPointType(data[pos + 1])
+            except ValueError:
+                return None
+            data_len = int.from_bytes(data[pos + 2:pos + 4], "big")
+            next_pos = pos + 4 + data_len
+            if next_pos > len(data):
+                return None
+            raw_value = data[pos + 4:next_pos]
+
+            match dp_type:
+                case TuyaBLEDataPointType.DT_RAW | TuyaBLEDataPointType.DT_BITMAP:
+                    value = raw_value
+                case TuyaBLEDataPointType.DT_BOOL:
+                    value = int.from_bytes(raw_value, "big") != 0
+                case TuyaBLEDataPointType.DT_VALUE | TuyaBLEDataPointType.DT_ENUM:
+                    value = int.from_bytes(raw_value, "big", signed=True)
+                case TuyaBLEDataPointType.DT_STRING:
+                    value = raw_value.decode(errors="replace")
+
+            # DP 9/31/48 are exposed as enum entities. Echoes after V4 writes
+            # may carry them with a raw type byte (e.g. `1f 00 0001 03`), which
+            # the previous parser already surfaced as DT_ENUM; keep doing so.
+            if (
+                dp_id in (9, 31, 48)
+                and dp_type == TuyaBLEDataPointType.DT_RAW
+                and 1 <= data_len <= 4
+            ):
+                dp_type = TuyaBLEDataPointType.DT_ENUM
+                value = int.from_bytes(raw_value, "big")
+
+            result.append((dp_id, dp_type, value))
+            pos = next_pos
+
+        return result
+
+    def _parse_fd50_v4_report(self, data: bytes) -> bool:
+        """Apply a strictly decoded FD50 V4 report. Returns False if not decodable."""
+        decoded = self._decode_fd50_v4_report(data)
+        if decoded is None:
+            return False
+
+        timestamp = time.time()
+        flags = int.from_bytes(data[5:7], "big")
+        datapoints: list[TuyaBLEDataPoint] = []
+        for dp_id, dp_type, value in decoded:
+            if dp_id == 71:
+                # DP71 carries the remote-unlock check code and key (the same
+                # bytes as the cloud `ble_unlock_check` status) - never log them.
+                shown = "<%d bytes redacted>" % len(value)
+            else:
+                shown = value
+            _LOGGER.debug(
+                "%s: Received FD50 V4 report, seq: 0x%02x, flags: 0x%04x, "
+                "id: %s, type: %s, value: %s",
+                self.address,
+                data[4],
+                flags,
+                dp_id,
+                dp_type.name,
+                shown,
+            )
+            self._datapoints._update_from_device(
+                dp_id, timestamp, flags, dp_type, value
+            )
+            datapoints.append(self._datapoints[dp_id])
+
+            if dp_id == 47 and dp_type == TuyaBLEDataPointType.DT_BOOL:
+                # DP47 lock_motor_state: false = locked, true = unlocked
+                # (Tuya BLE lock DP reference; confirmed on hc7n0urm). Mirror
+                # it to the synthetic DP118 the lock entity reads its state from.
+                self._datapoints._update_from_device(
+                    118,
+                    timestamp,
+                    flags,
+                    TuyaBLEDataPointType.DT_ENUM,
+                    1 if value else 0,
+                )
+                datapoints.append(self._datapoints[118])
+
+        self._fire_callbacks(datapoints)
+        return True
+
     def _parse_datapoints_v4(self, data: bytes) -> None:
         """Parse Tuya BLE V4 datapoint/event payloads.
 
         Most devices are still parsed with the legacy V3-like layout below.
-        Raykube/TuyaOS FD50 locks use the command-style V4 body handled by
-        `_parse_raykube_datapoints_v4`: header:4, op:1, dp_id:1, len:3,
-        value:len.  Only safe configuration/status datapoints are surfaced for
-        that lock; ambiguous lock-state events are intentionally ignored.
+        Raykube/TuyaOS FD50 locks first go through the strict report decoder
+        (`_parse_fd50_v4_report`), which handles full status snapshots and
+        DP47 lock-state pushes. Frames it cannot consume exactly fall back to
+        the heuristic `_parse_raykube_datapoints_v4`.
         """
-        if self.product_id in ("hc7n0urm", "y2yaegze"):
-            self._parse_raykube_datapoints_v4(data)
+        if self.product_id in ("hc7n0urm", "y2yaegze", "nglqaett", "qymgyczo", "2ufqcqqi"):
+            if not self._parse_fd50_v4_report(data):
+                self._parse_raykube_datapoints_v4(data)
             return
 
-        if self.product_id == "ikphogdj":
+        if self.product_id in ("ikphogdj", "j3n6jw2y"):
+            # j3n6jw2y: same jtmspro DP schema; assumed to use the same
+            # command-style V4 report framing as ikphogdj (unconfirmed).
             self._parse_ikphogdj_datapoints_v4(data)
             return
 
@@ -1290,12 +1587,12 @@ class TuyaBLEDevice:
                 type.name,
                 value,
             )
-            if self.product_id not in ("hc7n0urm", "y2yaegze"):
+            if self.product_id not in ("hc7n0urm", "y2yaegze", "2ufqcqqi"):
                 self._datapoints._update_from_device(id, time.time(), flags, type, value)
                 datapoints.append(self._datapoints[id])
 
             if (
-                self.product_id in ("hc7n0urm", "y2yaegze")
+                self.product_id in ("hc7n0urm", "y2yaegze", "2ufqcqqi")
                 and type == TuyaBLEDataPointType.DT_RAW
                 and raw_value == b"\x00\x01\x01"
                 and not self._input_expected_responses
@@ -1389,6 +1686,10 @@ class TuyaBLEDevice:
         while len(data) - pos >= 5:
             # Generic V4 typed status/event frame seen from manual actions:
             #   <id> <flags:3> <dp_type> <len:2> <value:len>
+            # Note: under the report layout decoded by _decode_fd50_v4_report
+            # this is `<seq> <flags:2> <dp_id=0x2f>`, i.e. a single DP47 report.
+            # Such frames are normally consumed by that decoder; this branch
+            # is kept as a fallback.
             # For Raykube hc7n0urm, flags=0x00002f with DT_BOOL is the only
             # passive physical lock-state event observed so far:
             #   true  -> open/unlocked
@@ -1630,7 +1931,7 @@ class TuyaBLEDevice:
 
                 srand = data[6:12]
                 self._session_key = hashlib.md5(
-                    self._local_key + srand).digest()
+                    self._key_material + srand).digest()
                 self._auth_key = data[14:46]
 
             case TuyaBLECode.FUN_SENDER_PAIR:
@@ -1796,7 +2097,10 @@ class TuyaBLEDevice:
 
     def _notification_handler(self, _sender: int, data: bytearray) -> None:
         """Handle notification responses."""
-        _LOGGER.debug("%s: Packet received: %s", self.address, data.hex())
+        self._last_rx_time = time.monotonic()
+        if bytes(data) == getattr(self, "_last_notify_packet", None):
+            return
+        self._last_notify_packet = bytes(data)
 
         pos: int = 0
         packet_num: int
@@ -1845,6 +2149,20 @@ class TuyaBLEDevice:
             if not self.keep_connected:
                 self._schedule_idle_disconnect()
 
+    async def async_send_raw_command(self, dp_id: int, value: bytes) -> None:
+        """Send a V3 raw command without replacing the last reported DP value.
+
+        Schedule commands and reports have different layouts. Keeping the
+        report intact prevents a create command being mistaken for state.
+        """
+        if not 0 <= dp_id <= 255 or not isinstance(value, bytes) or len(value) > 255:
+            raise ValueError("Invalid raw datapoint command")
+        await self._ensure_connected()
+        if self._protocol_version != 3:
+            raise TuyaBLEDeviceError(0)
+        data = pack(">BBB", dp_id, TuyaBLEDataPointType.DT_RAW.value, len(value)) + value
+        await self._send_packet(TuyaBLECode.FUN_SENDER_DPS, data, False)
+
     async def _send_datapoints_v3(self, datapoint_ids: list[int]) -> None:
         """Send new values of datapoints to the device."""
         data = bytearray()
@@ -1861,14 +2179,30 @@ class TuyaBLEDevice:
             data += pack(">BBB", dp.id, int(dp.type.value), len(value))
             data += value
 
-        if self.product_id in ("hc7n0urm", "y2yaegze"):
+        if self.product_id in ("hc7n0urm", "y2yaegze", "nglqaett", "qymgyczo", "2ufqcqqi"):
             if 6 in datapoint_ids:
                 # Raykube A1 Ultra / TuyaOS FD50 remote unlock command captured
                 # from the official app. It is built from the per-device
                 # `ble_unlock_check` raw status value reported by Tuya Cloud.
+                # DP6 is only the integration-side trigger: on the wire this is
+                # a DP71 raw write (see _build_raykube_unlock_v4_data).
                 raykube_unlock_v4_data = self._build_raykube_unlock_v4_data()
                 await self._send_packet(
                     TuyaBLECode.FUN_SENDER_DPS_V4, raykube_unlock_v4_data, True
+                )
+            elif self.product_id == "nglqaett" and 33 in datapoint_ids:
+                # HTMCKM5 B5 automatic_lock (DP33).
+                b5_autolock_v4_data = self._build_ikphogdj_v4_bool_data(33)
+                await self._send_packet(
+                    TuyaBLECode.FUN_SENDER_DPS_V4, b5_autolock_v4_data, True
+                )
+            elif self.product_id == "nglqaett" and 36 in datapoint_ids:
+                # HTMCKM5 B5 auto_lock_time (DP36), DT_VALUE.
+                b5_auto_lock_time_v4_data = self._build_b5_v4_value_data(36)
+                await self._send_packet(
+                    TuyaBLECode.FUN_SENDER_DPS_V4,
+                    b5_auto_lock_time_v4_data,
+                    True,
                 )
             elif 46 in datapoint_ids:
                 # Candidate Raykube physical lock command (`manual_lock` / DP 46).
@@ -1921,6 +2255,23 @@ class TuyaBLEDevice:
                 )
             return
 
+        if self.product_id == "j3n6jw2y" and self._protocol_version != 3:
+            if 78 in datapoint_ids:
+                # special_control (dp 78), used as passage mode on this lock.
+                # Bool V4 write, same framing as ikphogdj automatic_lock
+                # (dp 33). Unconfirmed by HCI capture for this product.
+                j3n6jw2y_v4_data = self._build_ikphogdj_v4_bool_data(78)
+                await self._send_packet(
+                    TuyaBLECode.FUN_SENDER_DPS_V4, j3n6jw2y_v4_data, True
+                )
+            else:
+                _LOGGER.debug(
+                    "%s: Skipping unsupported j3n6jw2y V4 datapoint write: %s",
+                    self.address,
+                    datapoint_ids,
+                )
+            return
+
         #await self._send_packet(TuyaBLECode.FUN_SENDER_DPS, data)
         await self._send_packet(TuyaBLECode.FUN_SENDER_DPS, data, False)
 
@@ -1928,16 +2279,21 @@ class TuyaBLEDevice:
         """Build the Raykube/TuyaOS FD50 V4 remote-unlock payload.
 
         `ble_unlock_check` is a base64 encoded raw Tuya status field. For the
-        verified lock it decodes to:
+        verified locks it decodes to:
         00 01 ff ff <8 ASCII digits> 01 <4 bytes> 00 00
 
         The V4 command payload sent by the official app is:
         00000000 01 47 000013 ffff 0001 <8 ASCII digits> 01 <4 bytes> 00 01
+
+        In Tuya datapoint terms this is a write of DP71 (0x47, raw, 19 bytes).
+        After the unlock the lock reports DP71 back with a value that is
+        byte-identical to the cloud `ble_unlock_check` status, i.e. that cloud
+        status is the mirror of DP71.
         """
         if not self.ble_unlock_check:
             raise TuyaBLEDeviceError(
                 "This TuyaOS FD50 lock (Raykube/hc7n0urm, ikphogdj, "
-                "c6hfl8bt) requires the device-specific ble_unlock_check "
+                "c6hfl8bt, nglqaett, qymgyczo) requires the device-specific ble_unlock_check "
                 "value in tuya_local_ble/devices.json"
             )
 
@@ -1954,7 +2310,9 @@ class TuyaBLEDevice:
         prefix = check[2:4]
         check_code = check[4:12]
         check_key = check[13:17]
-        return b"\x00\x00\x00\x00\x01\x47\x00\x00\x13" + prefix + b"\x00\x01" + check_code + b"\x01" + check_key + b"\x00\x01"
+        # The member ID comes from ble_unlock_check; it is not always 0x0001.
+        member_id = check[0:2]
+        return b"\x00\x00\x00\x00\x01\x47\x00\x00\x13" + prefix + member_id + check_code + b"\x01" + check_key + b"\x00\x01"
 
     def _build_raykube_v4_enum_data(self, dp_id: int) -> bytes:
         """Build a Raykube/TuyaOS FD50 one-byte V4 enum write."""
@@ -1966,7 +2324,7 @@ class TuyaBLEDevice:
 
     def _build_ikphogdj_v4_scalar_data(self, dp_id: int, dp_type: int) -> bytes:
         """Build an ikphogdj (HL Knob-2) V4 write for a simple scalar
-        datapoint. Confirmed against real captured traffic 
+        datapoint. Confirmed against real captured traffic
         (lock dp 46, automatic_lock dp 33, beep_volume dp 31):
             00 00 00 00 <counter=01> <dp_id> <type> <len:2> <value:len>
         counter stays 01 since each command runs on its own fresh connection
@@ -1992,13 +2350,41 @@ class TuyaBLEDevice:
         """Build an ikphogdj V4 bool write (e.g. automatic_lock)."""
         return self._build_ikphogdj_v4_scalar_data(dp_id, dp_type=0x01)
 
+    def _build_b5_v4_value_data(self, dp_id: int) -> bytes:
+        """Build an HTMCKM5 B5 V4 integer/value write."""
+        dp = self._datapoints[dp_id]
+        value = dp._get_value()
+        if len(value) != 4:
+            raise TuyaBLEDataLengthError()
+        return (
+            b"\x00\x00\x00\x00\x01"
+            + bytes([dp_id, 0x02])
+            + len(value).to_bytes(2, "big")
+            + value
+        )
+
     async def _send_datapoints(self, datapoint_ids: list[int]) -> None:
         """Send new values of datapoints to the device."""
-        if self.product_id in ("hc7n0urm", "y2yaegze", "rppmvevx") and (
-            6 in datapoint_ids
-            or 46 in datapoint_ids
-            or set(datapoint_ids).issubset({31, 32, 33, 48})
-        ):
+        if self.product_id in ("hc7n0urm", "y2yaegze", "nglqaett", "qymgyczo", "2ufqcqqi", "rppmvevx") and 6 in datapoint_ids:
+            # This battery lock may be disconnected after Home Assistant startup,
+            # so protocol_version can still be unknown here. The FD50 V4 path
+            # establishes BLE connection and performs DEVICE_INFO/PAIR on demand.
+            await self._send_datapoints_v3(datapoint_ids)
+            self.release_idle_link_soon()
+            return
+        # B5 settings
+        if self.product_id == "nglqaett" and set(datapoint_ids).issubset({31, 33, 36}):
+            await self._send_datapoints_v3(datapoint_ids)
+            return
+        if self.product_id in ("hc7n0urm", "y2yaegze", "qymgyczo", "2ufqcqqi", "rppmvevx") and 46 in datapoint_ids:
+            # Candidate physical lock command; allow on-demand connect.
+            await self._send_datapoints_v3(datapoint_ids)
+            self.release_idle_link_soon()
+            return
+        if self.product_id in ("hc7n0urm", "y2yaegze", "2ufqcqqi", "rppmvevx") and set(datapoint_ids).issubset({31, 32, 33, 48}):
+            # Beep volume and lock direction use the same command-style V4
+            # write framing as DP46 and must be allowed before protocol_version
+            # is known on sleepy battery locks.
             await self._send_datapoints_v3(datapoint_ids)
             return
 
@@ -2010,6 +2396,28 @@ class TuyaBLEDevice:
         ):
             await self._send_datapoints_v3(datapoint_ids)
             return
+
+        if self.is_advertisement_gated:
+            # On-demand lock: connect if needed, send, and require the lock
+            # to answer. If it stays silent the link was dead (seen when a
+            # proxy dropped it without notice), so retry once on a fresh one.
+            for attempt in (1, 2):
+                # Connect first so handshake traffic is not mistaken for
+                # the lock's answer to the write.
+                await self._ensure_connected()
+                sent_at = time.monotonic()
+                await self._send_datapoints_v3(datapoint_ids)
+                if await self._wait_for_dp_after(sent_at, ON_DEMAND_REPLY_SECONDS):
+                    return
+                _LOGGER.warning(
+                    "%s: No reply to datapoint write %s (attempt %s); "
+                    "reconnecting",
+                    self.address,
+                    datapoint_ids,
+                    attempt,
+                )
+                await self.soft_disconnect()
+            raise TuyaBLEDeviceError(0)
 
         if self._protocol_version == 3:
             await self._send_datapoints_v3(datapoint_ids)

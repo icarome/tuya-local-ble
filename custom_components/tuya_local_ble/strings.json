@@ -4,7 +4,7 @@
       "no_unconfigured_devices": "No unconfigured devices found."
     },
     "error": {
-      "device_not_registered": "Device is not registered, please check config."
+      "invalid_credentials": "Could not validate these credentials, please check the required fields."
     },
     "flow_title": "{name}",
     "step": {
@@ -13,6 +13,21 @@
           "address": "Tuya BLE device"
         },
         "description": "Select Tuya BLE device to setup. Device must be registered in the cloud using the mobile application. It's better to unbind the device from Tuya Bluetooth gateway, if any."
+      },
+      "credentials": {
+        "data": {
+          "uuid": "UUID",
+          "local_key": "Local key",
+          "device_id": "Device ID",
+          "category": "Category",
+          "product_id": "Product ID",
+          "device_name": "Device name (optional)",
+          "product_name": "Product name (optional)",
+          "product_model": "Product model (optional)",
+          "ble_unlock_check": "BLE unlock check (optional, lock devices only)",
+          "sec_key": "Security key / secKey (optional, Tuya new-security BLE devices only)"
+        },
+        "description": "This device isn't in devices.json. Enter its credentials directly \u2014 you can obtain the UUID, local key, device ID, category and product ID using TinyTuya (https://github.com/jasonacox/tinytuya) against your Tuya cloud account."
       }
     }
   },
@@ -20,14 +35,80 @@
     "step": {
       "init": {
         "title": "Tuya BLE options",
+        "menu_options": {
+          "manage_schedules": "Manage schedules",
+          "connection_options": "Connection settings"
+        }
+      },
+      "connection_options": {
+        "title": "Tuya BLE options",
         "description": "Optional connection behavior. Keep connected is mainly useful for battery locks (e.g. Raykube) when you want live reverse sync; default is off.",
         "data": {
-          "keep_connected": "Keep connected (24/7)"
+          "keep_connected": "Keep connected (24/7)",
+          "poll_interval": "Poll interval (minutes, 0 = off)"
         },
         "data_description": {
-          "keep_connected": "When enabled, maintain a persistent BLE session with periodic keepalive (like Gimdow). When disabled, connect on demand and use advertisement refresh. Prefer ESPHome BLE proxies if enabling this."
+          "keep_connected": "When enabled, maintain a persistent BLE session with periodic keepalive (like Gimdow). When disabled, connect on demand and use advertisement refresh. Prefer ESPHome BLE proxies if enabling this.",
+          "poll_interval": "Minutes between automatic status refreshes (connect, read, disconnect). 0 disables polling. Useful for sleepy battery devices so values like battery level stay current without interacting with the device. Ignored while Keep connected is on."
+        }
+      },
+      "manage_schedules": {
+        "title": "Manage watering schedules",
+        "description": "Select a schedule to edit it, or add a new schedule. Both valves are listed. Close this dialog at any time to exit without sending changes.\n\n{warning}",
+        "data": {
+          "schedule": "Schedule or action"
+        }
+      },
+      "normal_schedule": {
+        "title": "Normal watering schedule",
+        "description": "Set the valve, time, duration, and repeat pattern. Submit sends the settings to the timer and completes this flow.\n\n{error}",
+        "data": {
+          "outlet": "Valve",
+          "start_time": "Start time",
+          "duration": "Irrigation duration (minutes)",
+          "enabled": "Enabled",
+          "recurrence": "Repeat",
+          "weekdays": "Days of the week",
+          "start_date": "First watering date",
+          "interval_days": "Repeat every (days)",
+          "delete": "Delete this schedule"
+        },
+        "data_description": {
+          "start_time": "Local timer time, with whole minutes.",
+          "weekdays": "Used only for Selected weekdays. Choose at least one day.",
+          "start_date": "Used only for Every X days.",
+          "interval_days": "Used only for Every X days; ignored for other repeat patterns.",
+          "delete": "Enable this toggle and press Submit to delete the schedule instead of saving your edits."
+        }
+      },
+      "cyclic_schedule": {
+        "title": "Cyclic watering schedule",
+        "description": "Repeat watering within the selected time window on the chosen weekdays. Duration and interval are in minutes. Submit sends the settings to the timer and completes this flow.\n\n{error}",
+        "data": {
+          "outlet": "Valve",
+          "start_time": "Start time",
+          "duration": "Irrigation duration (minutes)",
+          "enabled": "Enabled",
+          "end_time": "End time",
+          "interval": "Interval (minutes)",
+          "weekdays": "Days of the week",
+          "delete": "Delete this schedule"
+        },
+        "data_description": {
+          "start_time": "Local timer time, with whole minutes.",
+          "end_time": "Must follow the start time on the same day.",
+          "interval": "Matches the interval setting in the app.",
+          "delete": "Enable this toggle and press Submit to delete the schedule instead of saving your edits."
         }
       }
+    },
+    "abort": {
+      "schedule_unavailable": "The schedule or its sensor is no longer available. Enable the schedule sensors, wait for the timer to connect, and reopen Configure.",
+      "unsupported_schedule": "This schedule uses an unknown repeat pattern and cannot be edited here. Use the schedule actions to enable, disable, or delete it."
+    },
+    "error": {
+      "schedule_change_failed": "The schedule change could not be confirmed. See the details above and check the timer before retrying.",
+      "start_date_required": "Select the first watering date."
     }
   },
   "entity": {
@@ -72,6 +153,12 @@
       },
       "countdown": {
         "name": "Countdown"
+      },
+      "countdown_1": {
+        "name": "Countdown 1"
+      },
+      "countdown_2": {
+        "name": "Countdown 2"
       }
     },
     "select": {
@@ -123,16 +210,31 @@
           "toggle": "Toggle (Flip)",
           "momentary": "Momentary (Button)"
         }
+      },
+      "weather_delay": {
+        "name": "Weather delay 1"
+      },
+      "weather_delay2": {
+        "name": "Weather delay 2"
       }
     },
     "binary_sensor": {
       "low_battery": {
         "name": "[%key:component::sensor::entity_component::battery::name%]"
+      },
+      "fault": {
+        "name": "Fault"
       }
     },
     "sensor": {
       "dynamic_password": {
         "name": "Dynamic password"
+      },
+      "normal_schedules": {
+        "name": "Normal schedules"
+      },
+      "cyclic_schedules": {
+        "name": "Cyclic schedules"
       },
       "battery": {
         "name": "[%key:component::sensor::entity_component::battery::name%]"
@@ -182,7 +284,10 @@
         "name": "Water intake"
       },
       "residual_electricity": {
-          "name": "Battery"
+        "name": "Battery"
+      },
+      "auto_lock_time": {
+        "name": "Auto-lock time"
       },
       "alarm_lock": {
         "name": "Alarm",
@@ -196,46 +301,68 @@
         }
       },
       "wrong_finger": {
-          "name": "Wrong Fingerprint"
+        "name": "Wrong Fingerprint"
       },
       "wrong_password": {
-          "name": "Wrong Password"
+        "name": "Wrong Password"
       },
       "low_battery": {
-          "name": "Low Battery"
+        "name": "Low Battery"
       },
       "time_left": {
-          "name": "Remaining irrigation time"
+        "name": "Remaining irrigation time"
       },
       "propane": {
-          "name": "Propane"
+        "name": "Propane"
       },
       "last_unlocked_user_id": {
-          "name": "Last Unlocked User ID"
+        "name": "Last Unlocked User ID"
       },
       "unlock_fingerprint": {
-          "name": "Unlock Fingerprint User ID"
+        "name": "Unlock Fingerprint User ID"
       },
       "unlock_keypad": {
-          "name": "Unlock Keypad User ID"
+        "name": "Unlock Keypad User ID"
       },
       "unlock_nfc": {
-          "name": "Unlock NFC User ID"
+        "name": "Unlock NFC User ID"
       },
       "auto_lock_delay": {
-          "name": "Auto Lock Delay"
+        "name": "Auto Lock Delay"
       },
       "total_energy": {
-          "name": "Total energy"
+        "name": "Total energy"
       },
       "current": {
-          "name": "Current"
+        "name": "Current"
       },
       "power": {
-          "name": "Power"
+        "name": "Power"
       },
       "voltage": {
-          "name": "Voltage"
+        "name": "Voltage"
+      },
+      "use_time_1": {
+        "name": "Use time 1"
+      },
+      "use_time_2": {
+        "name": "Use time 2"
+      },
+      "status_1": {
+        "name": "Status 1",
+        "state": {
+          "manual": "Manual",
+          "auto": "Auto",
+          "idle": "Idle"
+        }
+      },
+      "status_2": {
+        "name": "Status 2",
+        "state": {
+          "manual": "Manual",
+          "auto": "Auto",
+          "idle": "Idle"
+        }
       }
     },
     "switch": {
@@ -243,7 +370,7 @@
         "name": "Auto Lock"
       },
       "programming_mode": {
-        "name": "Programming Mode" 
+        "name": "Programming Mode"
       },
       "programming_switch": {
         "name": "Programming Switch"
@@ -277,7 +404,7 @@
       },
       "program_repeat_forever": {
         "name": "Repeat forever"
-      },      
+      },
       "reverse_positions": {
         "name": "Reverse positions"
       },
@@ -286,10 +413,16 @@
       },
       "lock_motor_state": {
         "name": "Motor State"
-      },      
+      },
       "water_valve": {
-          "name": "Irrigation valve"
-      }    
+        "name": "Irrigation valve"
+      },
+      "switch_1": {
+        "name": "Switch 1"
+      },
+      "switch_2": {
+        "name": "Switch 2"
+      }
     },
     "lock": {
       "manual_lock": {
@@ -323,4 +456,3 @@
     }
   }
 }
-

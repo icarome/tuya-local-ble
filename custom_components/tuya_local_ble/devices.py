@@ -1,6 +1,7 @@
 """The Tuya BLE integration."""
 from __future__ import annotations
 from dataclasses import dataclass
+from datetime import timedelta
 
 import logging
 from homeassistant.const import CONF_ADDRESS, CONF_DEVICE_ID
@@ -80,7 +81,16 @@ class TuyaBLEEntity(CoordinatorEntity):
     @property
     def available(self) -> bool:
         """Return if entity is available."""
-        if self._device.product_id in ("hc7n0urm", "y2yaegze", "rppmvevx", "ikphogdj", "c6hfl8bt"):
+        if (
+            self._device.is_advertisement_gated
+            or not self._device.keep_connected
+            or self._device.product_id
+            in ("hc7n0urm", "y2yaegze", "rppmvevx", "ikphogdj", "c6hfl8bt")
+        ):
+            # On-demand devices (e.g. j3n6jw2y, rppmvevx) are disconnected most of the
+            # time by design. Keep their entities available and showing the
+            # last value received instead of flipping to "unavailable" every
+            # time the BLE link is closed.
             return True
         return self._coordinator.connected
 
@@ -92,12 +102,24 @@ class TuyaBLEEntity(CoordinatorEntity):
 class TuyaBLECoordinator(DataUpdateCoordinator[None]):
     """Data coordinator for receiving Tuya BLE updates."""
 
-    def __init__(self, hass: HomeAssistant, device: TuyaBLEDevice) -> None:
-        """Initialise the coordinator."""
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        device: TuyaBLEDevice,
+        update_interval: timedelta | None = None,
+    ) -> None:
+        """Initialise the coordinator.
+
+        When ``update_interval`` is set, DataUpdateCoordinator calls
+        ``_async_update_data`` on that cadence, which forces a status refresh
+        (connect, read, disconnect for on-demand devices). Left unset the
+        coordinator stays push-only, as before.
+        """
         super().__init__(
             hass,
             _LOGGER,
             name=DOMAIN,
+            update_interval=update_interval,
         )
         self._device = device
         self._disconnected: bool = True
@@ -154,9 +176,20 @@ class TuyaBLECoordinator(DataUpdateCoordinator[None]):
     async def _async_update_data(self):
         """Fetch data from API endpoint.
 
-        This is the place to pre-process the data to lookup tables
-        so entities can quickly look up their data.
+        No-op unless a poll interval is configured. With one set, force a
+        status refresh so sleepy/on-demand devices (e.g. battery locks) report
+        fresh data on a schedule. Failures are swallowed: a missed poll (device
+        asleep / out of range) should not mark every entity unavailable - the
+        next advertisement/poll recovers it.
         """
+        if self.update_interval is None:
+            return
+        try:
+            await self._device.update()
+        except Exception:  # noqa: BLE001 - best effort periodic refresh
+            _LOGGER.debug(
+                "%s: Scheduled poll failed", self._device.address, exc_info=True
+            )
 
 
 @dataclass
@@ -168,6 +201,7 @@ class TuyaBLEData:
     product: TuyaBLEProductInfo
     manager: HASSTuyaBLEDeviceManager
     coordinator: TuyaBLECoordinator
+    cancel_status_updates: CALLBACK_TYPE | None = None
 
 
 @dataclass
@@ -222,8 +256,28 @@ devices_database: dict[str, TuyaBLECategoryInfo] = {
             TuyaBLEProductInfo(
                 name="HL Knob-2",
             ),
+            "j3n6jw2y":  # model e1n2uw7o
+            TuyaBLEProductInfo(
+                name="Smart Lock",
+            ),
+            "nglqaett":  # HTMCKM5 B5
+            TuyaBLEProductInfo(
+                name="B5 Lock",
+            ),
+            "n1qxwwic":  # Evanshow Bluetooth lever handle
+            TuyaBLEProductInfo(
+                name="Evanshow Smart Lock",
+            ),
+            "qymgyczo":  # Evanshow Bluetooth lever handle (FD50, sec_key)
+            TuyaBLEProductInfo(
+                name="Evanshow Smart Lock",
+            ),
+            "2ufqcqqi":  # K5 Smart Key Box (FD50, classic login)
+            TuyaBLEProductInfo(
+                name="K5 Smart Key Box",
+            ),
         },
-    ),    
+    ),
     "szjqr": TuyaBLECategoryInfo(
         products={
             "3yqdo5yt": TuyaBLEProductInfo(  # device product_id
@@ -330,6 +384,10 @@ devices_database: dict[str, TuyaBLECategoryInfo] = {
             "6pahkcau":  # device product_id
             TuyaBLEProductInfo(
                 name="Irrigation computer",
+            ),
+            "qycalacn":  # device product_id
+            TuyaBLEProductInfo(
+                name="Hoselink Dual-Outlet Tap Timer",
             ),
         },
     ),

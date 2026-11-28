@@ -181,7 +181,28 @@ mapping: dict[str, TuyaBLECategorySwitchMapping] = {
                     ),
                 ),
             ],
+            "rlyxv7pe": [  # Raykube AT1 / A1 Pro Max
+                TuyaBLESwitchMapping(
+                    dp_id=33,
+                    description=SwitchEntityDescription(
+                        key="automatic_lock",
+                        name="Auto-lock",
+                        icon="mdi:lock-clock",
+                        entity_category=EntityCategory.CONFIG,
+                    ),
+                ),
+            ],
             "ikphogdj": [  # HL Knob-2, TuyaOS FD50 lock
+                TuyaBLESwitchMapping(
+                    dp_id=33,
+                    description=SwitchEntityDescription(
+                        key="automatic_lock",
+                        icon="mdi:lock-clock",
+                        entity_category=EntityCategory.CONFIG,
+                    ),
+                ),
+            ],
+            "nglqaett": [  # HTMCKM5 B5
                 TuyaBLESwitchMapping(
                     dp_id=33,
                     description=SwitchEntityDescription(
@@ -367,6 +388,20 @@ mapping: dict[str, TuyaBLECategorySwitchMapping] = {
                     description=SwitchEntityDescription(
                         key="water_valve",
                         entity_registry_enabled_default=True,
+                    ),
+                ),
+            ],
+            "qycalacn": [  # Hoselink Dual-Outlet Tap Timer
+                TuyaBLESwitchMapping(
+                    dp_id=105,
+                    description=SwitchEntityDescription(
+                        key="switch_1",
+                    ),
+                ),
+                TuyaBLESwitchMapping(
+                    dp_id=104,
+                    description=SwitchEntityDescription(
+                        key="switch_2",
                     ),
                 ),
             ],

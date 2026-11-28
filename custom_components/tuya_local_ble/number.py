@@ -443,6 +443,64 @@ mapping: dict[str, TuyaBLECategoryNumberMapping] = {
                     ),
                 ),
             ],
+            "qycalacn": [  # Hoselink Dual-Outlet Tap Timer
+                TuyaBLENumberMapping(
+                    dp_id=106,
+                    description=NumberEntityDescription(
+                        key="countdown_1",
+                        icon="mdi:timer",
+                        native_max_value=1440,
+                        native_min_value=0,
+                        native_unit_of_measurement=UnitOfTime.MINUTES,
+                        native_step=1,
+                    ),
+                ),
+                TuyaBLENumberMapping(
+                    dp_id=103,
+                    description=NumberEntityDescription(
+                        key="countdown_2",
+                        icon="mdi:timer",
+                        native_max_value=1440,
+                        native_min_value=0,
+                        native_unit_of_measurement=UnitOfTime.MINUTES,
+                        native_step=1,
+                    ),
+                ),
+            ],
+        },
+    ),
+    "jtmspro": TuyaBLECategoryNumberMapping(
+        products={
+            "rlyxv7pe": [  # Raykube AT1 / A1 Pro Max
+                TuyaBLENumberMapping(
+                    dp_id=36,
+                    description=NumberEntityDescription(
+                        key="auto_lock_time",
+                        name="Auto-lock time",
+                        icon="mdi:timer-lock-outline",
+                        native_max_value=1800,
+                        native_min_value=1,
+                        native_unit_of_measurement=UnitOfTime.SECONDS,
+                        native_step=1,
+                        entity_category=EntityCategory.CONFIG,
+                    ),
+                ),
+            ],
+            "nglqaett": [  # HTMCKM5 B5
+                TuyaBLENumberMapping(
+                    dp_id=36,
+                    dp_type=TuyaBLEDataPointType.DT_VALUE,
+                    description=NumberEntityDescription(
+                        key="auto_lock_time",
+                        icon="mdi:timer-lock",
+                        native_min_value=1,
+                        native_max_value=6,
+                        native_step=1,
+                        native_unit_of_measurement=UnitOfTime.SECONDS,
+                        entity_category=EntityCategory.CONFIG,
+                    ),
+                ),
+            ],
         },
     ),
     "tdq": TuyaBLECategoryNumberMapping(

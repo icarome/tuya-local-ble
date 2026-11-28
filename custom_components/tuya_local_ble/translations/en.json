@@ -1,309 +1,440 @@
 {
-    "config": {
-      "abort": {
-        "no_unconfigured_devices": "No unconfigured devices found."
-      },
-      "error": {
-        "device_not_registered": "Device is not registered, please check config."
-      },
-      "flow_title": "{name}",
-      "step": {
-        "device": {
-          "data": {
-            "address": "Tuya BLE device"
-          },
-          "description": "Select Tuya BLE device to setup. Device must be registered in the cloud using the mobile application. It's better to unbind the device from Tuya Bluetooth gateway, if any."
-        }
-      }
+  "config": {
+    "abort": {
+      "no_unconfigured_devices": "No unconfigured devices found."
     },
-    "options": {
+    "error": {
+      "invalid_credentials": "Could not validate these credentials, please check the required fields."
+    },
+    "flow_title": "{name}",
     "step": {
-      "init": {
-        "title": "Tuya BLE options",
-        "description": "Optional connection behavior. Keep connected is mainly useful for battery locks (e.g. Raykube) when you want live reverse sync; default is off.",
+      "device": {
         "data": {
-          "keep_connected": "Keep connected (24/7)"
+          "address": "Tuya BLE device"
         },
-        "data_description": {
-          "keep_connected": "When enabled, maintain a persistent BLE session with periodic keepalive (like Gimdow). When disabled, connect on demand and use advertisement refresh. Prefer ESPHome BLE proxies if enabling this."
-        }
+        "description": "Select Tuya BLE device to setup. Device must be registered in the cloud using the mobile application. It's better to unbind the device from Tuya Bluetooth gateway, if any."
+      },
+      "credentials": {
+        "data": {
+          "uuid": "UUID",
+          "local_key": "Local key",
+          "device_id": "Device ID",
+          "category": "Category",
+          "product_id": "Product ID",
+          "device_name": "Device name (optional)",
+          "product_name": "Product name (optional)",
+          "product_model": "Product model (optional)",
+          "ble_unlock_check": "BLE unlock check (optional, lock devices only)",
+          "sec_key": "Security key / secKey (optional, Tuya new-security BLE devices only)"
+        },
+        "description": "This device isn't in devices.json. Enter its credentials directly - you can obtain the UUID, local key, device ID, category and product ID using TinyTuya (https://github.com/jasonacox/tinytuya) against your Tuya cloud account."
       }
     }
   },
-  "entity": {
-      "button": {
-        "push": {
-          "name": "Push"
-        },
-        "generate_dynamic_password": {
-          "name": "Generate dynamic password"
+  "options": {
+    "step": {
+      "init": {
+        "title": "Tuya BLE options",
+        "menu_options": {
+          "manage_schedules": "Manage schedules",
+          "connection_options": "Connection settings"
         }
       },
-      "number": {
-        "brightness": {
-          "name": "Brightness"
+      "connection_options": {
+        "title": "Tuya BLE options",
+        "description": "Optional connection behavior. Keep connected is mainly useful for battery locks (e.g. Raykube) when you want live reverse sync; default is off.",
+        "data": {
+          "keep_connected": "Keep connected (24/7)",
+          "poll_interval": "Poll interval (minutes, 0 = off)"
         },
-        "carbon_dioxide_alarm_level": {
-          "name": "Alarm level"
-        },
-        "down_position": {
-          "name": "Down position"
-        },
-        "hold_time": {
-          "name": "Hold time"
-        },
-        "reporting_period": {
-          "name": "Reporting period"
-        },
-        "up_position": {
-          "name": "Up position"
-        },
-        "recommended_water_intake": {
-          "name": "Recommended water intake"
-        },
-        "program_repeats_count": {
-          "name": "Repeats count"
-        },
-        "program_idle_position": {
-          "name": "Idle position"
-        },
-        "countdown_duration": {
-          "name": "Irrigation duration"
-        },
-        "countdown": {
-          "name": "Countdown"
+        "data_description": {
+          "keep_connected": "When enabled, maintain a persistent BLE session with periodic keepalive (like Gimdow). When disabled, connect on demand and use advertisement refresh. Prefer ESPHome BLE proxies if enabling this.",
+          "poll_interval": "Minutes between automatic status refreshes (connect, read, disconnect). 0 disables polling. Useful for sleepy battery devices so values like battery level stay current without interacting with the device. Ignored while Keep connected is on."
         }
       },
-      "select": {
-        "fingerbot_mode": {
-          "name": "Mode",
-          "state": {
-            "program": "Program",
-            "push": "Push",
-            "switch": "Switch"
-          }
-        },
-        "temperature_unit": {
-          "name": "Temperature unit"
-        },
-        "reminder_mode": {
-          "name": "Reminder mode",
-          "state": {
-            "interval_reminder": "Interval",
-            "schedule_reminder": "Schedule"
-          }
-        },
-        "beep_volume": {
-          "name": "Lock Volume",
-          "state": {
-            "mute": "Mute",
-            "volume_1": "Volume 1",
-            "volume_2": "Volume 2",
-            "volume_3": "Volume 3",
-            "low": "Low",
-            "normal": "Normal",
-            "high": "High"
-          }
-        },
-        "lock_direction": {
-          "name": "Lock Direction"
-        },
-        "relay_status": {
-          "name": "Power-on state",
-          "state": {
-            "off": "Off",
-            "on": "On",
-            "memory": "Remember last state"
-          }
-        },
-        "switch_type": {
-          "name": "Switch type",
-          "state": {
-            "rocker": "Rocker (Synchronized)",
-            "toggle": "Toggle (Flip)",
-            "momentary": "Momentary (Button)"
-          }
+      "manage_schedules": {
+        "title": "Manage watering schedules",
+        "description": "Select a schedule to edit it, or add a new schedule. Both valves are listed. Close this dialog at any time to exit without sending changes.\n\n{warning}",
+        "data": {
+          "schedule": "Schedule or action"
         }
       },
-      "binary_sensor": {
-        "low_battery": {
-          "name": "Low"
+      "normal_schedule": {
+        "title": "Normal watering schedule",
+        "description": "Set the valve, time, duration, and repeat pattern. Submit sends the settings to the timer and completes this flow.\n\n{error}",
+        "data": {
+          "outlet": "Valve",
+          "start_time": "Start time",
+          "duration": "Irrigation duration (minutes)",
+          "enabled": "Enabled",
+          "recurrence": "Repeat",
+          "weekdays": "Days of the week",
+          "start_date": "First watering date",
+          "interval_days": "Repeat every (days)",
+          "delete": "Delete this schedule"
+        },
+        "data_description": {
+          "start_time": "Local timer time, with whole minutes.",
+          "weekdays": "Used only for Selected weekdays. Choose at least one day.",
+          "start_date": "Used only for Every X days.",
+          "interval_days": "Used only for Every X days; ignored for other repeat patterns.",
+          "delete": "Enable this toggle and press Submit to delete the schedule instead of saving your edits."
         }
       },
-      "sensor": {
-        "dynamic_password": {
-          "name": "Dynamic password"
+      "cyclic_schedule": {
+        "title": "Cyclic watering schedule",
+        "description": "Repeat watering within the selected time window on the chosen weekdays. Duration and interval are in minutes. Submit sends the settings to the timer and completes this flow.\n\n{error}",
+        "data": {
+          "outlet": "Valve",
+          "start_time": "Start time",
+          "duration": "Irrigation duration (minutes)",
+          "enabled": "Enabled",
+          "end_time": "End time",
+          "interval": "Interval (minutes)",
+          "weekdays": "Days of the week",
+          "delete": "Delete this schedule"
         },
-        "battery": {
-          "name": "Battery"
-        },
-        "battery_charging": {
-          "name": "Battery charging",
-          "state": {
-            "charged": "Charged",
-            "charging": "Charging",
-            "not_charging": "Not Charging"
-          }
-        },
-        "battery_state": {
-          "name": "Battery state",
-          "state": {
-            "high": "High",
-            "low": "Low",
-            "normal": "Normal"
-          }
-        },
-        "carbon_dioxide": {
-          "name": "CO2 Sensor"
-        },
-        "carbon_dioxide_alarm": {
-          "name": "Carbon dioxide level",
-          "state": {
-            "alarm": "Alarm",
-            "normal": "Normal"
-          }
-        },
-        "humidity": {
-          "name": "Humidity"
-        },
-        "last_fingerprint_unlock_slot": {
-          "name": "Last Fingerprint Slot"
-        },
-        "moisture": {
-          "name": "Moisture"
-        },
-        "signal_strength": {
-          "name": "Signal Strength"
-        },
-        "temperature": {
-          "name": "Temperature"
-        },
-        "water_intake": {
-          "name": "Water intake"
-        },
-        "residual_electricity": {
-            "name": "Battery"
-        },
-        "alarm_lock": {
-          "name": "Alarm",
-          "state": {
-            "normal": "Normal",
-            "wrong_finger": "Wrong Fingerprint",
-            "wrong_password": "Wrong Password",
-            "tamper_alarm": "Tamper Alarm",
-            "low_battery": "Low Battery",
-            "door_unclosed": "Door Unclosed"
-          }
-        },
-        "wrong_finger": {
-            "name": "Wrong Fingerprint"
-        },
-        "wrong_password": {
-            "name": "Wrong Password"
-        },
-        "low_battery": {
-            "name": "Low Battery"
-        },
-        "time_left": {
-            "name": "Remaining irrigation time"
-        },
-        "propane": {
-            "name": "Propane"
-        },
-        "last_unlocked_user_id": {
-            "name": "Last Unlocked User ID"
-        },
-        "unlock_fingerprint": {
-            "name": "Unlock Fingerprint User ID"
-        },
-        "unlock_keypad": {
-            "name": "Unlock Keypad User ID"
-        },
-        "unlock_nfc": {
-            "name": "Unlock NFC User ID"
-        },
-        "auto_lock_delay": {
-            "name": "Auto Lock Delay"
-        },
-        "total_energy": {
-            "name": "Total energy"
-        },
-        "current": {
-            "name": "Current"
-        },
-        "power": {
-            "name": "Power"
-        },
-        "voltage": {
-            "name": "Voltage"
-        }
-      },
-      "switch": {
-        "automatic_lock": {
-          "name": "Auto Lock"
-        },
-        "programming_mode": {
-          "name": "Programming Mode" 
-        },
-        "programming_switch": {
-          "name": "Programming Switch"
-        },
-        "antifreeze": {
-          "name": "Antifreeze"
-        },
-        "child_lock": {
-          "name": "Child Lock"
-        },
-        "window_check": {
-          "name": "Window Check"
-        },
-        "water_scale_proof": {
-          "name": "Anti-scale"
-        },
-        "carbon_dioxide_alarm_switch": {
-          "name": "Alarm enabled"
-        },
-        "carbon_dioxide_severely_exceed_alarm": {
-          "name": "Severely exceed alarm"
-        },
-        "low_battery_alarm": {
-          "name": "Low battery alarm"
-        },
-        "manual_control": {
-          "name": "Manual control"
-        },
-        "program": {
-          "name": "Program"
-        },
-        "program_repeat_forever": {
-          "name": "Repeat forever"
-        },      
-        "reverse_positions": {
-          "name": "Reverse positions"
-        },
-        "switch": {
-          "name": "Switch"
-        },
-        "lock_motor_state": {
-            "name": "Motor State"
-        },            
-        "water_valve": {
-            "name": "Irrigation valve"
-        }    
-      },
-      "lock": {
-        "manual_lock": {
-          "name": "Lock Control"
-        }
-      },
-      "text": {
-        "program": {
-          "name": "Program: position[/time];..."
+        "data_description": {
+          "start_time": "Local timer time, with whole minutes.",
+          "end_time": "Must follow the start time on the same day.",
+          "interval": "Matches the interval setting in the app.",
+          "delete": "Enable this toggle and press Submit to delete the schedule instead of saving your edits."
         }
       }
     },
-
-
+    "abort": {
+      "schedule_unavailable": "The schedule or its sensor is no longer available. Enable the schedule sensors, wait for the timer to connect, and reopen Configure.",
+      "unsupported_schedule": "This schedule uses an unknown repeat pattern and cannot be edited here. Use the schedule actions to enable, disable, or delete it."
+    },
+    "error": {
+      "schedule_change_failed": "The schedule change could not be confirmed. See the details above and check the timer before retrying.",
+      "start_date_required": "Select the first watering date."
+    }
+  },
+  "entity": {
+    "button": {
+      "push": {
+        "name": "Push"
+      },
+      "generate_dynamic_password": {
+        "name": "Generate dynamic password"
+      }
+    },
+    "number": {
+      "brightness": {
+        "name": "Brightness"
+      },
+      "carbon_dioxide_alarm_level": {
+        "name": "Alarm level"
+      },
+      "down_position": {
+        "name": "Down position"
+      },
+      "hold_time": {
+        "name": "Hold time"
+      },
+      "reporting_period": {
+        "name": "Reporting period"
+      },
+      "up_position": {
+        "name": "Up position"
+      },
+      "recommended_water_intake": {
+        "name": "Recommended water intake"
+      },
+      "program_repeats_count": {
+        "name": "Repeats count"
+      },
+      "program_idle_position": {
+        "name": "Idle position"
+      },
+      "countdown_duration": {
+        "name": "Irrigation duration"
+      },
+      "countdown": {
+        "name": "Countdown"
+      },
+      "countdown_1": {
+        "name": "Countdown 1"
+      },
+      "countdown_2": {
+        "name": "Countdown 2"
+      }
+    },
+    "select": {
+      "fingerbot_mode": {
+        "name": "Mode",
+        "state": {
+          "program": "Program",
+          "push": "Push",
+          "switch": "Switch"
+        }
+      },
+      "temperature_unit": {
+        "name": "Temperature unit"
+      },
+      "reminder_mode": {
+        "name": "Reminder mode",
+        "state": {
+          "interval_reminder": "Interval",
+          "schedule_reminder": "Schedule"
+        }
+      },
+      "beep_volume": {
+        "name": "Lock Volume",
+        "state": {
+          "mute": "Mute",
+          "volume_1": "Volume 1",
+          "volume_2": "Volume 2",
+          "volume_3": "Volume 3",
+          "low": "Low",
+          "normal": "Normal",
+          "high": "High"
+        }
+      },
+      "lock_direction": {
+        "name": "Lock Direction"
+      },
+      "relay_status": {
+        "name": "Power-on state",
+        "state": {
+          "off": "Off",
+          "on": "On",
+          "memory": "Remember last state"
+        }
+      },
+      "switch_type": {
+        "name": "Switch type",
+        "state": {
+          "rocker": "Rocker (Synchronized)",
+          "toggle": "Toggle (Flip)",
+          "momentary": "Momentary (Button)"
+        }
+      },
+      "weather_delay": {
+        "name": "Weather delay 1"
+      },
+      "weather_delay2": {
+        "name": "Weather delay 2"
+      }
+    },
+    "binary_sensor": {
+      "low_battery": {
+        "name": "Low"
+      },
+      "fault": {
+        "name": "Fault"
+      }
+    },
+    "sensor": {
+      "dynamic_password": {
+        "name": "Dynamic password"
+      },
+      "normal_schedules": {
+        "name": "Normal schedules"
+      },
+      "cyclic_schedules": {
+        "name": "Cyclic schedules"
+      },
+      "battery": {
+        "name": "Battery"
+      },
+      "battery_charging": {
+        "name": "Battery charging",
+        "state": {
+          "charged": "Charged",
+          "charging": "Charging",
+          "not_charging": "Not Charging"
+        }
+      },
+      "battery_state": {
+        "name": "Battery state",
+        "state": {
+          "high": "High",
+          "low": "Low",
+          "normal": "Normal"
+        }
+      },
+      "carbon_dioxide": {
+        "name": "CO2 Sensor"
+      },
+      "carbon_dioxide_alarm": {
+        "name": "Carbon dioxide level",
+        "state": {
+          "alarm": "Alarm",
+          "normal": "Normal"
+        }
+      },
+      "humidity": {
+        "name": "Humidity"
+      },
+      "last_fingerprint_unlock_slot": {
+        "name": "Last Fingerprint Slot"
+      },
+      "moisture": {
+        "name": "Moisture"
+      },
+      "signal_strength": {
+        "name": "Signal Strength"
+      },
+      "temperature": {
+        "name": "Temperature"
+      },
+      "water_intake": {
+        "name": "Water intake"
+      },
+      "residual_electricity": {
+        "name": "Battery"
+      },
+      "auto_lock_time": {
+        "name": "Auto-lock time"
+      },
+      "alarm_lock": {
+        "name": "Alarm",
+        "state": {
+          "normal": "Normal",
+          "wrong_finger": "Wrong Fingerprint",
+          "wrong_password": "Wrong Password",
+          "tamper_alarm": "Tamper Alarm",
+          "low_battery": "Low Battery",
+          "door_unclosed": "Door Unclosed"
+        }
+      },
+      "wrong_finger": {
+        "name": "Wrong Fingerprint"
+      },
+      "wrong_password": {
+        "name": "Wrong Password"
+      },
+      "low_battery": {
+        "name": "Low Battery"
+      },
+      "time_left": {
+        "name": "Remaining irrigation time"
+      },
+      "propane": {
+        "name": "Propane"
+      },
+      "last_unlocked_user_id": {
+        "name": "Last Unlocked User ID"
+      },
+      "unlock_fingerprint": {
+        "name": "Unlock Fingerprint User ID"
+      },
+      "unlock_keypad": {
+        "name": "Unlock Keypad User ID"
+      },
+      "unlock_nfc": {
+        "name": "Unlock NFC User ID"
+      },
+      "auto_lock_delay": {
+        "name": "Auto Lock Delay"
+      },
+      "total_energy": {
+        "name": "Total energy"
+      },
+      "current": {
+        "name": "Current"
+      },
+      "power": {
+        "name": "Power"
+      },
+      "voltage": {
+        "name": "Voltage"
+      },
+      "use_time_1": {
+        "name": "Use time 1"
+      },
+      "use_time_2": {
+        "name": "Use time 2"
+      },
+      "status_1": {
+        "name": "Status 1",
+        "state": {
+          "manual": "Manual",
+          "auto": "Auto",
+          "idle": "Idle"
+        }
+      },
+      "status_2": {
+        "name": "Status 2",
+        "state": {
+          "manual": "Manual",
+          "auto": "Auto",
+          "idle": "Idle"
+        }
+      }
+    },
+    "switch": {
+      "automatic_lock": {
+        "name": "Auto Lock"
+      },
+      "programming_mode": {
+        "name": "Programming Mode"
+      },
+      "programming_switch": {
+        "name": "Programming Switch"
+      },
+      "antifreeze": {
+        "name": "Antifreeze"
+      },
+      "child_lock": {
+        "name": "Child Lock"
+      },
+      "window_check": {
+        "name": "Window Check"
+      },
+      "water_scale_proof": {
+        "name": "Anti-scale"
+      },
+      "carbon_dioxide_alarm_switch": {
+        "name": "Alarm enabled"
+      },
+      "carbon_dioxide_severely_exceed_alarm": {
+        "name": "Severely exceed alarm"
+      },
+      "low_battery_alarm": {
+        "name": "Low battery alarm"
+      },
+      "manual_control": {
+        "name": "Manual control"
+      },
+      "program": {
+        "name": "Program"
+      },
+      "program_repeat_forever": {
+        "name": "Repeat forever"
+      },
+      "reverse_positions": {
+        "name": "Reverse positions"
+      },
+      "switch": {
+        "name": "Switch"
+      },
+      "lock_motor_state": {
+        "name": "Motor State"
+      },
+      "water_valve": {
+        "name": "Irrigation valve"
+      },
+      "switch_1": {
+        "name": "Switch 1"
+      },
+      "switch_2": {
+        "name": "Switch 2"
+      }
+    },
+    "lock": {
+      "manual_lock": {
+        "name": "Lock Control"
+      }
+    },
+    "text": {
+      "program": {
+        "name": "Program: position[/time];..."
+      }
+    }
+  },
   "services": {
     "request_status": {
       "name": "Request status",
@@ -325,4 +456,3 @@
     }
   }
 }
-  
