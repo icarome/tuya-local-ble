@@ -112,10 +112,10 @@ def battery_enum_getter(self: TuyaBLESensor) -> None:
 
 
 def lock_last_unlocked_user_getter(self: TuyaBLESensor) -> None:
-    """Get the latest unlocked user ID across fingerprint (12), keypad (13), and NFC (15)."""
+    """Get the latest unlocked user ID across fingerprint (12), keypad (13), NFC (15) and App (19)."""
     latest_dp = None
     method = None
-    for dp_id, m in ((12, "fingerprint"), (13, "keypad"), (15, "nfc")):
+    for dp_id, m in ((12, "fingerprint"), (13, "keypad"), (15, "nfc"), (19, "app")):
         dp = self._device.datapoints[dp_id]
         if dp and dp.value is not None:
             if latest_dp is None or dp.timestamp > latest_dp.timestamp:
@@ -309,24 +309,11 @@ mapping: dict[str, TuyaBLECategorySensorMapping] = {
                 TuyaBLESensorMapping(
                     dp_id=19,
                     description=SensorEntityDescription(
-                        key="alarm_lock",
-                        icon="mdi:shield-alert",
-                        device_class=SensorDeviceClass.ENUM,
-                        options=[
-                            "normal",
-                            "wrong_password",
-                            "tamper_alarm",
-                            "low_battery",
-                            "door_unclosed",
-                        ],
+                        key="unlock_app",
+                        name="App Unlock User ID",
+                        icon="mdi:lock",
+                        entity_category=EntityCategory.DIAGNOSTIC,
                     ),
-                    icons=[
-                        "mdi:shield-check",
-                        "mdi:shield-alert",
-                        "mdi:shield-alert",
-                        "mdi:battery-alert",
-                        "mdi:door-open",
-                    ],
                 ),
                 TuyaBLESensorMapping(
                     dp_id=36,
